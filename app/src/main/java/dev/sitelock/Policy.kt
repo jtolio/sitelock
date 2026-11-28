@@ -1,0 +1,135 @@
+package dev.sitelock
+
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.UserManager
+
+/** Allowlist storage plus the device-owner lockdown. */
+object Policy {
+    private const val PREFS = "sitelock"
+    private const val KEY_SITES = "sites"
+    private const val KEY_HIDDEN = "hidden"
+    private const val KEY_LOCKED = "locked"
+    private const val KEY_ORG = "org"
+
+    // Always hidden while locked, even if it stops showing up as a browser.
+    private const val VANADIUM = "app.vanadium.browser"
+
+    private val RESTRICTIONS = listOf(
+        UserManager.DISALLOW_INSTALL_APPS,
+        UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY,
+        UserManager.DISALLOW_ADD_USER,
+        UserManager.DISALLOW_ADD_MANAGED_PROFILE,
+        "no_add_private_profile", // UserManager.DISALLOW_ADD_PRIVATE_PROFILE, API 35
+        UserManager.DISALLOW_SAFE_BOOT,
+    )
+
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    private fun admin(ctx: Context) = ComponentName(ctx, AdminReceiver::class.java)
+
+    private fun dpm(ctx: Context) = ctx.getSystemService(DevicePolicyManager::class.java)
+
+    fun isOwner(ctx: Context) = dpm(ctx).isDeviceOwnerApp(ctx.packageName)
+
+    fun isLocked(ctx: Context) = prefs(ctx).getBoolean(KEY_LOCKED, false)
+
+    fun sites(ctx: Context): List<String> =
+        prefs(ctx).getStringSet(KEY_SITES, emptySet())!!.sorted()
+
+    fun setSites(ctx: Context, sites: Collection<String>) {
+        prefs(ctx).edit().putStringSet(KEY_SITES, sites.mapNotNull(::normalize).toSet()).apply()
+    }
+
+    /**
+     * Accepts "Example.com", "https://www.example.com/path", etc. and returns the bare
+     * host, or "http://host" when given an explicit http:// URL (for http-only devices
+     * like local sensors, so links to them use http).
+     */
+    fun normalize(site: String): String? {
+        val s = site.trim().lowercase()
+        if (s.isEmpty()) return null
+        val host = Uri.parse(if ("://" in s) s else "https://$s").host?.trimEnd('.')
+        if (host.isNullOrEmpty()) return null
+        return if (s.startsWith("http://")) "http://$host" else host
+    }
+
+    /** The host part of an allowlist entry. */
+    fun hostOf(entry: String) = entry.removePrefix("http://")
+
+    /** Start URL for the entry whose host is [host]: http:// if it was added that way. */
+    fun urlFor(ctx: Context, host: String): String {
+        val entry = sites(ctx).firstOrNull { hostOf(it) == host } ?: host
+        return if (entry.startsWith("http://")) "$entry/" else "https://$entry/"
+    }
+
+    /** A site allows itself and all of its subdomains, over http or https. */
+    fun isAllowed(ctx: Context, host: String?): Boolean {
+        val h = host?.lowercase()?.trimEnd('.') ?: return false
+        return sites(ctx).map(::hostOf).any { h == it || h.endsWith(".$it") }
+    }
+
+    /** Hide every other browser and block installs/new users/safe mode. */
+    fun lock(ctx: Context) {
+        val dpm = dpm(ctx)
+        val admin = admin(ctx)
+        RESTRICTIONS.forEach { r -> runCatching { dpm.addUserRestriction(admin, r) } }
+
+        val hidden = (prefs(ctx).getStringSet(KEY_HIDDEN, emptySet())!! + otherBrowsers(ctx) + VANADIUM)
+            .filter { pkg -> runCatching { dpm.setApplicationHidden(admin, pkg, true) }.getOrDefault(false) || isHidden(ctx, pkg) }
+            .toSet()
+        prefs(ctx).edit().putStringSet(KEY_HIDDEN, hidden).putBoolean(KEY_LOCKED, true).apply()
+    }
+
+    /** Undo lock(): restrictions lifted, hidden browsers restored. Still device owner. */
+    fun unlock(ctx: Context) {
+        val dpm = dpm(ctx)
+        val admin = admin(ctx)
+        RESTRICTIONS.forEach { r -> runCatching { dpm.clearUserRestriction(admin, r) } }
+        prefs(ctx).getStringSet(KEY_HIDDEN, emptySet())!!.forEach { pkg ->
+            runCatching { dpm.setApplicationHidden(admin, pkg, false) }
+        }
+        prefs(ctx).edit().remove(KEY_HIDDEN).putBoolean(KEY_LOCKED, false).apply()
+    }
+
+    /** unlock() and give up device owner entirely. */
+    fun release(ctx: Context) {
+        unlock(ctx)
+        dpm(ctx).clearDeviceOwnerApp(ctx.packageName)
+    }
+
+    /**
+     * Name on the lock screen's "This device belongs to <name>". Android always shows
+     * that line on a device with a device owner; blank reverts to "your organization".
+     */
+    fun setOrganization(ctx: Context, name: String) {
+        val org = name.trim().ifEmpty { null }
+        dpm(ctx).setOrganizationName(admin(ctx), org)
+        prefs(ctx).edit().putString(KEY_ORG, org).apply()
+    }
+
+    // Kept in prefs: getOrganizationName() throws "Calling user is not authorized"
+    // for the device owner on current GrapheneOS.
+    fun organization(ctx: Context): String? = prefs(ctx).getString(KEY_ORG, null)
+
+    fun hiddenPackages(ctx: Context): List<String> =
+        prefs(ctx).getStringSet(KEY_HIDDEN, emptySet())!!.sorted()
+
+    private fun isHidden(ctx: Context, pkg: String) =
+        runCatching { dpm(ctx).isApplicationHidden(admin(ctx), pkg) }.getOrDefault(false)
+
+    /** Packages that open arbitrary web links, i.e. browsers (excluding us). */
+    private fun otherBrowsers(ctx: Context): Set<String> {
+        val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com/"))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        return ctx.packageManager
+            .queryIntentActivities(probe, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong()))
+            .map { it.activityInfo.packageName }
+            .filter { it != ctx.packageName }
+            .toSet()
+    }
+}
