@@ -3,7 +3,8 @@
 #
 #   ./sitelock.sh status
 #   ./sitelock.sh add example.com other.org     (a site includes its subdomains;
-#                                                use http://host for http-only devices)
+#                                                use http://host for http-only devices,
+#                                                host:port for a specific port)
 #   ./sitelock.sh remove example.com
 #   ./sitelock.sh set a.com b.org                (replace the whole list)
 #   ./sitelock.sh unlock                         (allow installs/updates, unhide browsers)
@@ -13,7 +14,7 @@
 #                                                JT's phone"; no name = "your organization")
 set -e
 
-usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 
 cmd=$1
 [ -n "$cmd" ] || usage

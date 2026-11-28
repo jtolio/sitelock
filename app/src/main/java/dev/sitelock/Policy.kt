@@ -46,32 +46,45 @@ object Policy {
     }
 
     /**
-     * Accepts "Example.com", "https://www.example.com/path", etc. and returns the bare
-     * host, or "http://host" when given an explicit http:// URL (for http-only devices
-     * like local sensors, so links to them use http).
+     * Accepts "Example.com", "https://www.example.com/path", "host:8080", etc. and returns
+     * the bare host (plus ":port" if one was given), or "http://host[:port]" when given an
+     * explicit http:// URL (for http-only devices like local sensors, so links to them use http).
      */
     fun normalize(site: String): String? {
         val s = site.trim().lowercase()
         if (s.isEmpty()) return null
-        val host = Uri.parse(if ("://" in s) s else "https://$s").host?.trimEnd('.')
+        val http = s.startsWith("http://")
+        val uri = Uri.parse(if ("://" in s) s else "https://$s")
+        val host = uri.host?.trimEnd('.')
         if (host.isNullOrEmpty()) return null
-        return if (s.startsWith("http://")) "http://$host" else host
+        val port = uri.port.takeUnless { it == -1 || it == (if (http) 80 else 443) }
+        val hostPort = if (port != null) "$host:$port" else host
+        return if (http) "http://$hostPort" else hostPort
     }
 
-    /** The host part of an allowlist entry. */
+    /** The host[:port] part of an allowlist entry. */
     fun hostOf(entry: String) = entry.removePrefix("http://")
 
-    /** Start URL for the entry whose host is [host]: http:// if it was added that way. */
+    /** Start URL for the entry whose host[:port] is [host]: http:// if it was added that way. */
     fun urlFor(ctx: Context, host: String): String {
         val entry = sites(ctx).firstOrNull { hostOf(it) == host } ?: host
         return if (entry.startsWith("http://")) "$entry/" else "https://$entry/"
     }
 
-    /** A site allows itself and all of its subdomains, over http or https. */
-    fun isAllowed(ctx: Context, host: String?): Boolean {
-        val h = host?.lowercase()?.trimEnd('.') ?: return false
-        return sites(ctx).map(::hostOf).any { h == it || h.endsWith(".$it") }
+    /**
+     * A site allows itself and all of its subdomains, over http or https. An entry with
+     * a port allows only that port; one without allows any port.
+     */
+    fun isAllowed(ctx: Context, uri: Uri): Boolean {
+        val h = uri.host?.lowercase()?.trimEnd('.') ?: return false
+        return sites(ctx).any { entry ->
+            val allowed = Uri.parse("http://" + hostOf(entry))
+            val host = allowed.host ?: return@any false
+            (h == host || h.endsWith(".$host")) && (allowed.port == -1 || allowed.port == portOf(uri))
+        }
     }
+
+    private fun portOf(uri: Uri) = if (uri.port != -1) uri.port else if (uri.scheme == "http") 80 else 443
 
     /** Hide every other browser and block installs/new users/safe mode. */
     fun lock(ctx: Context) {

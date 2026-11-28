@@ -42,7 +42,7 @@ class BrowserActivity : Activity() {
             // Backstop for navigations shouldOverrideUrlLoading doesn't see (e.g. form POSTs).
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 val uri = Uri.parse(url)
-                if (isWeb(uri) && !Policy.isAllowed(this@BrowserActivity, uri.host)) {
+                if (isWeb(uri) && !Policy.isAllowed(this@BrowserActivity, uri)) {
                     view.stopLoading()
                     showBlocked(uri)
                 }
@@ -70,7 +70,7 @@ class BrowserActivity : Activity() {
     private fun open(intent: Intent?) {
         val uri = intent?.data
         if (uri != null && isWeb(uri)) {
-            if (Policy.isAllowed(this, uri.host)) web.loadUrl(uri.toString()) else showBlocked(uri)
+            if (Policy.isAllowed(this, uri)) web.loadUrl(uri.toString()) else showBlocked(uri)
         } else {
             showHome()
         }
@@ -86,7 +86,7 @@ class BrowserActivity : Activity() {
             runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
             return false
         }
-        if (Policy.isAllowed(this, uri.host)) return true
+        if (Policy.isAllowed(this, uri)) return true
         showBlocked(uri)
         return false
     }
