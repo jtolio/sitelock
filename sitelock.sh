@@ -7,20 +7,35 @@
 #                                                host:port for a specific port)
 #   ./sitelock.sh remove example.com
 #   ./sitelock.sh set a.com b.org                (replace the whole list)
-#   ./sitelock.sh unlock                         (allow installs/updates, unhide browsers)
+#   ./sitelock.sh unlock [--expiry=4h]           (allow installs/updates, unhide browsers;
+#                                                relocks by itself after 4h by default,
+#                                                --expiry=30m, --expiry=never)
 #   ./sitelock.sh lock                           (re-apply the lockdown)
 #   ./sitelock.sh release                        (unlock and stop being device owner)
 #   ./sitelock.sh org "JT's phone"               (lock screen: "This device belongs to
 #                                                JT's phone"; no name = "your organization")
 set -e
 
-usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 
 cmd=$1
 [ -n "$cmd" ] || usage
 shift
 case "$cmd" in
-  status|lock|unlock|release) arg= ;;
+  status|lock|release) arg= ;;
+  unlock)
+    arg=240  # minutes
+    for opt; do
+      case "$opt" in
+        --expiry=never) arg=never; continue ;;
+        --expiry=*h) n=${opt#--expiry=}; n=${n%h}; mult=60 ;;
+        --expiry=*m) n=${opt#--expiry=}; n=${n%m}; mult=1 ;;
+        *) usage ;;
+      esac
+      case "$n" in ''|*[!0-9]*|0) echo "bad expiry: $opt (use e.g. 4h, 30m or never)" >&2; exit 1 ;; esac
+      arg=$((n * mult))
+    done
+    ;;
   set|add|remove)
     [ $# -gt 0 ] || usage
     arg=$(printf '%s' "$*" | tr ' ' ',')

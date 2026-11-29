@@ -48,8 +48,9 @@ adb shell cmd role add-role-holder android.app.role.BROWSER dev.sitelock
 ./sitelock.sh status
 ./sitelock.sh add example.com
 ./sitelock.sh remove example.com
-./sitelock.sh unlock    # update/install apps, then:
-./sitelock.sh lock
+./sitelock.sh unlock    # update/install apps; relocks by itself after 4h
+./sitelock.sh unlock --expiry=30m   # or 2h, or never
+./sitelock.sh lock      # relock now
 ./sitelock.sh org "Name"  # lock screen: "This device belongs to Name"
 ```
 

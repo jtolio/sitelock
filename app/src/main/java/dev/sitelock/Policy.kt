@@ -1,5 +1,7 @@
 package dev.sitelock
 
+import android.app.AlarmManager
+import android.app.PendingIntent
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
@@ -15,6 +17,7 @@ object Policy {
     private const val KEY_HIDDEN = "hidden"
     private const val KEY_LOCKED = "locked"
     private const val KEY_ORG = "org"
+    private const val KEY_RELOCK_AT = "relock_at"
 
     // Always hidden while locked, even if it stops showing up as a browser.
     private const val VANADIUM = "app.vanadium.browser"
@@ -96,10 +99,14 @@ object Policy {
             .filter { pkg -> runCatching { dpm.setApplicationHidden(admin, pkg, true) }.getOrDefault(false) || isHidden(ctx, pkg) }
             .toSet()
         prefs(ctx).edit().putStringSet(KEY_HIDDEN, hidden).putBoolean(KEY_LOCKED, true).apply()
+        setRelockAt(ctx, null)
     }
 
-    /** Undo lock(): restrictions lifted, hidden browsers restored. Still device owner. */
-    fun unlock(ctx: Context) {
+    /**
+     * Undo lock(): restrictions lifted, hidden browsers restored. Still device owner.
+     * With [minutes], lock() runs again automatically after that long; null means never.
+     */
+    fun unlock(ctx: Context, minutes: Long? = null) {
         val dpm = dpm(ctx)
         val admin = admin(ctx)
         RESTRICTIONS.forEach { r -> runCatching { dpm.clearUserRestriction(admin, r) } }
@@ -107,11 +114,39 @@ object Policy {
             runCatching { dpm.setApplicationHidden(admin, pkg, false) }
         }
         prefs(ctx).edit().remove(KEY_HIDDEN).putBoolean(KEY_LOCKED, false).apply()
+        setRelockAt(ctx, minutes?.let { System.currentTimeMillis() + it * 60_000 })
+    }
+
+    /** Wall-clock millis when a timed unlock ends, or null if there's none pending. */
+    fun relockAt(ctx: Context): Long? =
+        prefs(ctx).getLong(KEY_RELOCK_AT, 0).takeIf { it > 0 && !isLocked(ctx) }
+
+    private fun setRelockAt(ctx: Context, at: Long?) {
+        val edit = prefs(ctx).edit()
+        if (at != null) edit.putLong(KEY_RELOCK_AT, at) else edit.remove(KEY_RELOCK_AT)
+        edit.apply()
+        scheduleRelock(ctx)
+    }
+
+    /**
+     * (Re)arms the relock alarm from prefs. Alarms don't survive reboots or app updates,
+     * so RelockReceiver calls this again after those.
+     */
+    fun scheduleRelock(ctx: Context) {
+        val alarms = ctx.getSystemService(AlarmManager::class.java)
+        val pending = PendingIntent.getBroadcast(
+            ctx, 0,
+            Intent(ctx, RelockReceiver::class.java).setAction(RelockReceiver.ACTION_RELOCK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val at = relockAt(ctx)
+        if (at == null) alarms.cancel(pending)
+        else alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending) // fires at once if already past
     }
 
     /** unlock() and give up device owner entirely. */
     fun release(ctx: Context) {
-        unlock(ctx)
+        unlock(ctx, null)
         dpm(ctx).clearDeviceOwnerApp(ctx.packageName)
     }
 
