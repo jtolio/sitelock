@@ -20,7 +20,7 @@ class CommandReceiver : BroadcastReceiver() {
         val arg = intent.getStringExtra("arg").orEmpty()
 
         val reply = runCatching {
-            if (cmd in setOf("LOCK", "UNLOCK", "RELEASE", "ORG") && !Policy.isOwner(ctx)) {
+            if (cmd in setOf("LOCK", "UNLOCK", "RELEASE", "ORG", "ALLOW") && !Policy.isOwner(ctx)) {
                 error("not device owner; run: adb shell dpm set-device-owner dev.sitelock/.AdminReceiver")
             }
             when (cmd) {
@@ -42,6 +42,7 @@ class CommandReceiver : BroadcastReceiver() {
                     "" -> 240L
                     else -> arg.toLongOrNull()?.takeIf { it > 0 } ?: error("bad expiry: $arg")
                 })
+                "ALLOW" -> Policy.allow(ctx, arg.split(',', ' ').filter { it.isNotEmpty() })
                 "RELEASE" -> Policy.release(ctx)
                 "ORG" -> Policy.setOrganization(ctx, arg)
                 "STATUS" -> Unit

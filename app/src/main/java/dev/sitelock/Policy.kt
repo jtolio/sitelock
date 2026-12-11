@@ -18,17 +18,23 @@ object Policy {
     private const val KEY_LOCKED = "locked"
     private const val KEY_ORG = "org"
     private const val KEY_RELOCK_AT = "relock_at"
+    private const val KEY_KNOWN = "known"
 
     // Always hidden while locked, even if it stops showing up as a browser.
     private const val VANADIUM = "app.vanadium.browser"
 
     private val RESTRICTIONS = listOf(
-        UserManager.DISALLOW_INSTALL_APPS,
-        UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY,
         UserManager.DISALLOW_ADD_USER,
         UserManager.DISALLOW_ADD_MANAGED_PROFILE,
         "no_add_private_profile", // UserManager.DISALLOW_ADD_PRIVATE_PROFILE, API 35
         UserManager.DISALLOW_SAFE_BOOT,
+    )
+
+    // Set by older versions. They blocked app updates too (sandboxed Play counts as an
+    // unknown source on GrapheneOS); new installs are now hidden by InstallWatcher instead.
+    private val RETIRED_RESTRICTIONS = listOf(
+        UserManager.DISALLOW_INSTALL_APPS,
+        UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY,
     )
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -89,17 +95,49 @@ object Policy {
 
     private fun portOf(uri: Uri) = if (uri.port != -1) uri.port else if (uri.scheme == "http") 80 else 443
 
-    /** Hide every other browser and block installs/new users/safe mode. */
+    /**
+     * Hide every other browser and block new users/safe mode. Apps installed from now on
+     * are hidden until allow()ed; installed apps can still be updated.
+     */
     fun lock(ctx: Context) {
         val dpm = dpm(ctx)
         val admin = admin(ctx)
         RESTRICTIONS.forEach { r -> runCatching { dpm.addUserRestriction(admin, r) } }
+        RETIRED_RESTRICTIONS.forEach { r -> runCatching { dpm.clearUserRestriction(admin, r) } }
 
-        val hidden = (prefs(ctx).getStringSet(KEY_HIDDEN, emptySet())!! + otherBrowsers(ctx) + VANADIUM)
+        prefs(ctx).edit().putStringSet(KEY_KNOWN, installedPackages(ctx)).putBoolean(KEY_LOCKED, true).apply()
+        enforce(ctx)
+        setRelockAt(ctx, null)
+        InstallWatcher.start(ctx)
+    }
+
+    /**
+     * While locked: hide every browser, and every app installed since lock() that hasn't
+     * been allow()ed. Runs on lock and whenever InstallWatcher sees a package change.
+     */
+    fun enforce(ctx: Context) {
+        if (!isLocked(ctx)) return
+        val dpm = dpm(ctx)
+        val admin = admin(ctx)
+        val known = prefs(ctx).getStringSet(KEY_KNOWN, null)
+            ?: installedPackages(ctx).also { prefs(ctx).edit().putStringSet(KEY_KNOWN, it).apply() }
+        val added = installedPackages(ctx) - known - ctx.packageName
+
+        val hidden = (prefs(ctx).getStringSet(KEY_HIDDEN, emptySet())!! + otherBrowsers(ctx) + VANADIUM + added)
             .filter { pkg -> runCatching { dpm.setApplicationHidden(admin, pkg, true) }.getOrDefault(false) || isHidden(ctx, pkg) }
             .toSet()
-        prefs(ctx).edit().putStringSet(KEY_HIDDEN, hidden).putBoolean(KEY_LOCKED, true).apply()
-        setRelockAt(ctx, null)
+        prefs(ctx).edit().putStringSet(KEY_HIDDEN, hidden).apply()
+    }
+
+    /** Unhide apps installed while locked. Browsers stay hidden. */
+    fun allow(ctx: Context, pkgs: Collection<String>) {
+        val p = prefs(ctx)
+        p.edit()
+            .putStringSet(KEY_KNOWN, p.getStringSet(KEY_KNOWN, emptySet())!! + pkgs)
+            .putStringSet(KEY_HIDDEN, p.getStringSet(KEY_HIDDEN, emptySet())!! - pkgs.toSet())
+            .apply()
+        pkgs.forEach { pkg -> runCatching { dpm(ctx).setApplicationHidden(admin(ctx), pkg, false) } }
+        enforce(ctx) // re-hides any that turn out to be browsers
     }
 
     /**
@@ -109,11 +147,11 @@ object Policy {
     fun unlock(ctx: Context, minutes: Long? = null) {
         val dpm = dpm(ctx)
         val admin = admin(ctx)
-        RESTRICTIONS.forEach { r -> runCatching { dpm.clearUserRestriction(admin, r) } }
-        prefs(ctx).getStringSet(KEY_HIDDEN, emptySet())!!.forEach { pkg ->
-            runCatching { dpm.setApplicationHidden(admin, pkg, false) }
-        }
-        prefs(ctx).edit().remove(KEY_HIDDEN).putBoolean(KEY_LOCKED, false).apply()
+        InstallWatcher.stop(ctx)
+        (RESTRICTIONS + RETIRED_RESTRICTIONS).forEach { r -> runCatching { dpm.clearUserRestriction(admin, r) } }
+        val hidden = prefs(ctx).getStringSet(KEY_HIDDEN, emptySet())!!
+        prefs(ctx).edit().remove(KEY_HIDDEN).remove(KEY_KNOWN).putBoolean(KEY_LOCKED, false).apply()
+        hidden.forEach { pkg -> runCatching { dpm.setApplicationHidden(admin, pkg, false) } }
         setRelockAt(ctx, minutes?.let { System.currentTimeMillis() + it * 60_000 })
     }
 
@@ -169,6 +207,12 @@ object Policy {
 
     private fun isHidden(ctx: Context, pkg: String) =
         runCatching { dpm(ctx).isApplicationHidden(admin(ctx), pkg) }.getOrDefault(false)
+
+    /** Visible (not hidden) installed packages, system apps included. */
+    private fun installedPackages(ctx: Context): Set<String> =
+        ctx.packageManager.getInstalledPackages(PackageManager.PackageInfoFlags.of(0))
+            .map { it.packageName }
+            .toSet()
 
     /** Packages that open arbitrary web links, i.e. browsers (excluding us). */
     private fun otherBrowsers(ctx: Context): Set<String> {

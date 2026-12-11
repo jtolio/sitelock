@@ -7,16 +7,19 @@
 #                                                host:port for a specific port)
 #   ./sitelock.sh remove example.com
 #   ./sitelock.sh set a.com b.org                (replace the whole list)
-#   ./sitelock.sh unlock [--expiry=4h]           (allow installs/updates, unhide browsers;
-#                                                relocks by itself after 4h by default,
+#   ./sitelock.sh unlock [--expiry=4h]           (unhide browsers and new apps; relocks by
+#                                                itself after 4h by default,
 #                                                --expiry=30m, --expiry=never)
-#   ./sitelock.sh lock                           (re-apply the lockdown)
+#   ./sitelock.sh lock                           (re-apply the lockdown; apps installed
+#                                                after this are hidden until allowed)
+#   ./sitelock.sh allow com.example.app          (unhide apps installed while locked;
+#                                                browsers stay hidden)
 #   ./sitelock.sh release                        (unlock and stop being device owner)
 #   ./sitelock.sh org "JT's phone"               (lock screen: "This device belongs to
 #                                                JT's phone"; no name = "your organization")
 set -e
 
-usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 
 cmd=$1
 [ -n "$cmd" ] || usage
@@ -36,7 +39,7 @@ case "$cmd" in
       arg=$((n * mult))
     done
     ;;
-  set|add|remove)
+  set|add|remove|allow)
     [ $# -gt 0 ] || usage
     arg=$(printf '%s' "$*" | tr ' ' ',')
     case "$arg" in *[!A-Za-z0-9.,:/_-]*) echo "bad characters in: $arg" >&2; exit 1 ;; esac
